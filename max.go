@@ -32,6 +32,12 @@ type HTTPTransportConfig struct {
 	TLSHandshakeTimeout time.Duration
 }
 
+type SendTargetParams struct {
+	ChatID             int64
+	UserID             int64
+	DisableLinkPreview *bool
+}
+
 type SendTextParams struct {
 	ChatID             int64
 	UserID             int64
@@ -58,18 +64,8 @@ func SendText(
 	params SendTextParams,
 	httpTransportCfg *HTTPTransportConfig,
 ) ([]byte, error) {
-	if botToken == "" {
-		return nil, errors.New("empty bot token")
-	}
 	if params.Text == "" {
 		return nil, errors.New("empty text")
-	}
-
-	hasChatID := params.ChatID > 0
-	hasUserID := params.UserID > 0
-
-	if hasChatID == hasUserID {
-		return nil, errors.New("exactly one of ChatID or UserID must be set")
 	}
 
 	if params.Format != "" &&
@@ -78,29 +74,80 @@ func SendText(
 		return nil, fmt.Errorf("unsupported format: %s", params.Format)
 	}
 
-	query := url.Values{}
-	if hasChatID {
-		query.Set("chat_id", fmt.Sprintf("%d", params.ChatID))
-	}
-	if hasUserID {
-		query.Set("user_id", fmt.Sprintf("%d", params.UserID))
-	}
-	if params.DisableLinkPreview != nil {
-		query.Set("disable_link_preview", fmt.Sprintf("%t", *params.DisableLinkPreview))
-	}
-
 	body := sendMessageRequest{
 		Text:   params.Text,
 		Notify: params.Notify,
 		Format: params.Format,
 	}
 
-	return RequestJSON(
+	return SendMessageJSON(
+		botToken,
+		SendTargetParams{
+			ChatID:             params.ChatID,
+			UserID:             params.UserID,
+			DisableLinkPreview: params.DisableLinkPreview,
+		},
+		body,
+		httpTransportCfg,
+	)
+}
+
+func SendMessageJSON(
+	botToken string,
+	target SendTargetParams,
+	body any,
+	httpTransportCfg *HTTPTransportConfig,
+) ([]byte, error) {
+	jsonBody, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+
+	return SendMessageRaw(
+		botToken,
+		target,
+		jsonBody,
+		httpTransportCfg,
+	)
+}
+
+func SendMessageRaw(
+	botToken string,
+	target SendTargetParams,
+	rawBody []byte,
+	httpTransportCfg *HTTPTransportConfig,
+) ([]byte, error) {
+	if botToken == "" {
+		return nil, errors.New("empty bot token")
+	}
+	if len(rawBody) == 0 {
+		return nil, errors.New("empty raw body")
+	}
+
+	hasChatID := target.ChatID > 0
+	hasUserID := target.UserID > 0
+
+	if hasChatID == hasUserID {
+		return nil, errors.New("exactly one of ChatID or UserID must be set")
+	}
+
+	query := url.Values{}
+	if hasChatID {
+		query.Set("chat_id", fmt.Sprintf("%d", target.ChatID))
+	}
+	if hasUserID {
+		query.Set("user_id", fmt.Sprintf("%d", target.UserID))
+	}
+	if target.DisableLinkPreview != nil {
+		query.Set("disable_link_preview", fmt.Sprintf("%t", *target.DisableLinkPreview))
+	}
+
+	return RequestRawJSON(
 		botToken,
 		http.MethodPost,
 		apiMessagesURL,
 		query,
-		body,
+		rawBody,
 		httpTransportCfg,
 	)
 }
@@ -113,6 +160,26 @@ func RequestJSON(
 	body any,
 	httpTransportCfg *HTTPTransportConfig,
 ) ([]byte, error) {
+	if body == nil {
+		return RequestRawJSON(botToken, method, endpoint, query, nil, httpTransportCfg)
+	}
+
+	jsonBody, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+
+	return RequestRawJSON(botToken, method, endpoint, query, jsonBody, httpTransportCfg)
+}
+
+func RequestRawJSON(
+	botToken string,
+	method string,
+	endpoint string,
+	query url.Values,
+	rawBody []byte,
+	httpTransportCfg *HTTPTransportConfig,
+) ([]byte, error) {
 	if botToken == "" {
 		return nil, errors.New("empty bot token")
 	}
@@ -121,12 +188,8 @@ func RequestJSON(
 	}
 
 	var reqBody io.Reader
-	if body != nil {
-		jsonBody, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		reqBody = bytes.NewBuffer(jsonBody)
+	if rawBody != nil {
+		reqBody = bytes.NewBuffer(rawBody)
 	}
 
 	u := endpoint
@@ -160,7 +223,7 @@ func RequestJSON(
 
 	req.Header.Set("Authorization", botToken)
 	req.Header.Set("Accept", "application/json")
-	if body != nil {
+	if rawBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Close = true
