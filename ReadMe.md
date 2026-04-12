@@ -15,4 +15,4 @@ Go package for sending text messages through the MAX Bot API.
 ## Installation
 
 ```bash
-go get your/module/max
+go get github.com/dronm/max
